@@ -2,78 +2,26 @@ extern crate libafl;
 extern crate libafl_bolts;
 extern crate num_bigint;
 
-use std::borrow::Cow;
 use std::path::PathBuf;
 
 use libafl::{
     corpus::{InMemoryCorpus, OnDiskCorpus},
-    events::{EventFirer, SimpleEventManager},
+    events::SimpleEventManager,
     executors::{command::CommandExecutor, StdChildArgs},
-    feedbacks::{Feedback, StateInitializer},
+    feedbacks::{ConstFeedback, CrashFeedback},
     fuzzer::{Fuzzer, StdFuzzer},
-    inputs::{BytesInput, HasTargetBytes},
+    inputs::BytesInput,
     monitors::SimpleMonitor,
     mutators::{scheduled::HavocScheduledMutator, havoc_mutations},
-    observers::ObserversTuple,
     schedulers::QueueScheduler,
     stages::mutational::StdMutationalStage,
     state::StdState,
-    Error,
 };
 use libafl_bolts::{
     rands::StdRand,
     tuples::tuple_list,
-    Named, StdTargetArgs,
+    StdTargetArgs,
 };
-
-// ── Feedback: interesante si MM emitió IV ────────────────────────────────────
-struct IVFeedback;
-
-impl Named for IVFeedback {
-    fn name(&self) -> &Cow<'static, str> {
-        static NAME: Cow<'static, str> = Cow::Borrowed("IVFeedback");
-        &NAME
-    }
-}
-
-impl<S> StateInitializer<S> for IVFeedback {}
-
-impl<EM, I, OT, S> Feedback<EM, I, OT, S> for IVFeedback
-where
-    S: libafl::state::State,
-    EM: EventFirer<I, S>,
-    OT: ObserversTuple<I, S>,
-    I: HasTargetBytes,
-{
-    fn is_interesting(
-        &mut self,
-        _state: &mut S,
-        _manager: &mut EM,
-        input: &I,
-        _observers: &OT,
-        exit_kind: &libafl::executors::ExitKind,
-    ) -> Result<bool, Error> {
-        let bytes = input.target_bytes();
-        println!("[IVFeedback] input: {:?}", String::from_utf8_lossy(&bytes));
-        let crashed = matches!(exit_kind, libafl::executors::ExitKind::Crash);
-        if crashed {
-            println!("[IVFeedback] crash detectado → interesting: true");
-            return Ok(true);
-        }
-        let raw = std::fs::read_to_string("/tmp/mm_verdict");
-        println!("[IVFeedback] /tmp/mm_verdict raw: {:?}", raw);
-        let verdict = raw
-            .ok()
-            .and_then(|s| s.trim().parse::<u8>().ok())
-            .unwrap_or(0);
-        println!("[IVFeedback] parsed verdict: {} → interesting: {}", verdict, verdict == 2);
-        let interesting = verdict == 2;
-        if interesting {
-            println!("[IVFeedback] IV detectado — input (string): {:?}", String::from_utf8_lossy(&bytes));
-        }
-        Ok(interesting)
-    }
-}
 
 // ── main ─────────────────────────────────────────────────────────────────────
 fn main() {
@@ -82,7 +30,7 @@ fn main() {
     let crashes_dir = manifest_dir.join("crashes");
 
     let pua_path = std::env::var("MM_PUA_PATH").unwrap_or_else(|_| {
-        "/home/felicitas/DOC/MM/MimicryMonitor/llvm/feli/outputs/instrumentedPUA".to_string()
+        "/home/felicitas/Desktop/DOC/MM/MimicryMonitor/llvm/feli/outputs/instrumentedPUA".to_string()
     });
 
     if !seeds_dir.is_dir() {
@@ -92,8 +40,8 @@ fn main() {
     let mon = SimpleMonitor::new(|s| println!("{s}"));
     let mut mgr = SimpleEventManager::new(mon);
 
-    let mut feedback = IVFeedback;
-    let mut objective = libafl::feedbacks::ConstFeedback::new(false);
+    let mut feedback = ConstFeedback::new(true);
+    let mut objective = CrashFeedback::new();
 
     let mut state = StdState::new(
         StdRand::new(),
@@ -126,8 +74,6 @@ fn main() {
     let mut stages = tuple_list!(StdMutationalStage::new(mutator));
 
     loop {
-        // Limpiar el archivo ANTES de correr el PUA para evitar valores stale
-        let _ = std::fs::write("/tmp/mm_verdict", "0");
         match fuzzer.fuzz_one(&mut stages, &mut executor, &mut state, &mut mgr) {
             Ok(_) => {}
             Err(libafl::Error::OsError(..)) => {}
